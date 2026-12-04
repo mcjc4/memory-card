@@ -7,7 +7,7 @@
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
 <title>高考学习目标管理台</title>
-<!-- BUILD-VER: 20261109a -->
+<!-- BUILD-VER: 20261204a -->
 <!-- DAYROLL-VER: 20261109a 跨天自动回今天 + 旧版缓存自检 -->
 <!-- PAGEPAY-VER: 20261108b 按页数计奖励（双轨：分钟收入 + 页数收入） -->
 <!-- PAGERULE-TASK-VER: 20261108b 启用的页数规则在今日页自动生成可打卡任务 -->
@@ -709,6 +709,14 @@ function pageCountOf(a,b){
   if(!isFinite(from)||!isFinite(to)||from<1||to<from)return 0;
   return to-from+1;                          /* 含首尾：P47→P56 = 10 页 */
 }
+/* MULTIRANGE-VER 20261204a：一次打卡可记录多段起止页（跳页看）；旧记录只有 pageFrom/pageTo，自动当作一段。 */
+function pageRangesOf(r){
+  const raw=(r&&Array.isArray(r.pageRanges))?r.pageRanges:[];
+  const list=raw.length?raw:((r&&r.pageMode&&r.pageFrom!=null&&r.pageTo!=null)?[{from:r.pageFrom,to:r.pageTo}]:[]);
+  return list.map(x=>({from:Math.floor(Number(x&&x.from)||0),to:Math.floor(Number(x&&x.to)||0)})).filter(x=>x.from>=1&&x.to>=x.from);
+}
+function pageRangeText(r){ return pageRangesOf(r).map(x=>"P"+x.from+(x.to===x.from?"":"–P"+x.to)).join("、"); }
+function pageRangesCompact(r){ return pageRangesOf(r).map(x=>x.from+"-"+x.to).join("、"); }
 function pageEarnOf(rule,pages){
   if(!rule)return 0;
   const per=pageRulePages(rule),yuan=pageRuleYuan(rule),n=Math.max(0,Number(pages)||0);
@@ -724,12 +732,13 @@ function lastPageEndOf(rule,subject,sub){
   ((S&&S.goals)||[]).forEach(g=>{
     if(subject&&g.name!==subject)return;
     (g.records||[]).forEach(r=>{
-      if(!r.pageMode||r.pageTo==null)return;
+      if(!r.pageMode)return;
+      const rr=pageRangesOf(r); if(!rr.length)return;
       if(rule&&rule.id&&r.ruleId&&r.ruleId!==rule.id)return;
       if(!best||(r.createdAt||0)>(best.createdAt||0))best=r;
     });
   });
-  return best?(Math.floor(Number(best.pageTo)||0)+1):"";
+  return best?(pageRangesOf(best).slice(-1)[0].to+1):"";
 }
 function recEarn(r){return r.pageMode?(Number(r.pageEarn)||0):(Number(r.minutes)||0)*yuanPerMin;}
 function todayEarnParts(){
@@ -774,39 +783,88 @@ function pageRuleFormHtml(){
       ? '<button class="btn primary sm" data-act="page-rule-add" style="margin-top:8px">✓ 保存修改</button><button class="btn ghost sm" data-act="page-rule-cancel" style="margin-top:8px;margin-left:6px">取消修改</button>'
       : '<button class="btn primary sm" data-act="page-rule-add" style="margin-top:8px">+ 新增规则</button><button class="btn ghost sm" data-act="page-rule-demo" style="margin-top:8px;margin-left:6px">填入示例</button>');
 }
-function pageBlockHtml(rule,subject,sub,prefix){
+function pageRangeRowHtml(prefix,idx,defFrom){
+  const fid=prefix+"-page-from"+(idx>1?"-"+idx:""),tid=prefix+"-page-to"+(idx>1?"-"+idx:"");
+  return '<div class="page-range-row" data-idx="'+idx+'">'+
+    '<div class="field-row" style="margin-top:6px"><div style="flex:1"><label>'+(idx>1?"第"+idx+"段 开始页数":"开始页数")+'</label><input id="'+fid+'" type="number" min="1" step="1" value="'+(idx>1?"":defFrom)+'" placeholder="如 47"></div>'+
+    '<div style="flex:1"><label>结束页数</label><input id="'+tid+'" type="number" min="1" step="1" value="" placeholder="如 56"></div>'+
+    (idx>1?'<button type="button" class="btn ghost sm" data-act="p40-page-del" data-idx="'+idx+'" title="删除这一段" style="flex:0 0 auto;align-self:flex-end;padding:6px 9px">✕</button>':'')+
+    '</div></div>';
+}
+/* P40-RANGE-VER 20261204a：仅 40 天弹窗传 multi=true；其它打卡弹窗仍是单段，逻辑零变化。 */
+function pageBlockHtml(rule,subject,sub,prefix,multi){
   const per=pageRulePages(rule),yuan=pageRuleYuan(rule),defFrom=lastPageEndOf(rule,subject,sub);
   return '<input type="hidden" id="'+prefix+'-rule-id" value="'+esc(rule.id||"")+'">'+
     '<div class="page-pay-box" style="margin:8px 0;padding:10px 12px;background:#f0fdf4;border:1px solid #86efac;border-left:3px solid #16a34a;border-radius:10px">'+
     '<div style="font-size:13px;font-weight:700;color:#166534;margin-bottom:6px">📖 按页数计奖励：每天 '+per+' 页 '+yuan+' 元'+(rule.mode==="floor"?'（满档才计）':'（按比例）')+'</div>'+
-    '<div class="field-row"><div style="flex:1"><label>开始页数</label><input id="'+prefix+'-page-from" type="number" min="1" step="1" value="'+defFrom+'" placeholder="如 47"></div><div style="flex:1"><label>结束页数</label><input id="'+prefix+'-page-to" type="number" min="1" step="1" value="" placeholder="如 56"></div></div>'+
+    '<div id="'+prefix+'-page-rows">'+pageRangeRowHtml(prefix,1,defFrom)+'</div>'+
+    (multi?'<button type="button" class="btn ghost sm" data-act="p40-page-add" style="margin-top:6px">＋ 增加一段（跳过几页时填）</button>':'')+
     '<div id="'+prefix+'-page-preview" class="hint" style="margin-top:6px;font-size:12px;color:#166534">填写起止页数后自动计算</div>'+
-    '<div class="hint" style="margin-top:4px;font-size:11px;color:#4b5563">页数含首尾（P47→P56 = 10 页）；本次按页数赚钱，分钟数仍计入时长目标但不重复计钱。'+(defFrom?'已自动带出上次结束页 +1。':'')+'</div>'+
+    (multi?'<div id="'+prefix+'-page-total" class="hint" style="margin-top:3px;font-size:12px;font-weight:700;color:#166534">合计 0 页 · +¥0.00</div>':'')+
+    '<div class="hint" style="margin-top:4px;font-size:11px;color:#4b5563">'+(multi?'可填多段（如 P246–P256、P270–P275），段与段不能重叠；页数含首尾，合计按总页数计钱。':'页数含首尾（P47→P56 = 10 页）；本次按页数赚钱，分钟数仍计入时长目标但不重复计钱。')+(defFrom?'已自动带出上次结束页 +1。':'')+'</div>'+
     '</div>';
+}
+function addP40PageRow(){
+  const box=document.getElementById("p40-page-rows"); if(!box)return;
+  const idx=box.querySelectorAll(".page-range-row").length+1;
+  const wrap=document.createElement("div"); wrap.innerHTML=pageRangeRowHtml("p40",idx,"");
+  box.appendChild(wrap.firstElementChild);
+  refreshPagePreview();
+}
+function delP40PageRow(idx){
+  const box=document.getElementById("p40-page-rows"); if(!box)return;
+  const row=box.querySelector('.page-range-row[data-idx="'+idx+'"]'); if(row)row.remove();
+  refreshPagePreview();
 }
 function refreshPagePreview(){
   ["qc","ci","at","p40"].forEach(function(pfx){
-    const a=document.getElementById(pfx+"-page-from"),b=document.getElementById(pfx+"-page-to"),out=document.getElementById(pfx+"-page-preview");
-    if(!a||!b||!out)return;
+    const froms=[].slice.call(document.querySelectorAll('[id^="'+pfx+'-page-from"]'));
+    if(!froms.length)return;
+    const out=document.getElementById(pfx+"-page-preview"),totalEl=document.getElementById(pfx+"-page-total");
     const ridEl=document.getElementById(pfx+"-rule-id");
     const rule=ridEl?pageRules().find(function(x){return x.id===ridEl.value;}):null;
-    const n=pageCountOf(a.value,b.value);
-    if(!n){out.textContent=(a.value||b.value)?"结束页数需 ≥ 开始页数，且从 1 开始":"填写起止页数后自动计算";out.style.color=(a.value||b.value)?"#b91c1c":"#166534";return;}
-    if(n>300){out.textContent="单次页数上限 300 页，请检查输入";out.style.color="#b91c1c";return;}
-    out.textContent="P"+Math.floor(Number(a.value))+" → P"+Math.floor(Number(b.value))+" · 共 "+n+" 页 · 本次 +¥"+pageEarnOf(rule,n).toFixed(2);
-    out.style.color="#166534";
+    let total=0,bad=false; const txts=[];
+    froms.forEach(function(a){
+      const b=document.getElementById(a.id.replace("-page-from","-page-to"));
+      const n=pageCountOf(a.value,b&&b.value);
+      if(!n){bad=true;txts.push((a.value||(b&&b.value))?"区间无效":"—");return;}
+      total+=n;txts.push("P"+Math.floor(Number(a.value))+"→P"+Math.floor(Number(b.value))+" · "+n+" 页");
+    });
+    if(bad){
+      out.textContent=froms.length>1?txts.join(" ｜ "):((froms[0].value||((document.getElementById(froms[0].id.replace("-page-from","-page-to"))||{}).value))?"结束页数需 ≥ 开始页数，且从 1 开始":"填写起止页数后自动计算");
+      out.style.color="#b91c1c"; if(totalEl)totalEl.textContent="合计 —"; return;
+    }
+    if(total>300){out.textContent="合计页数不能超过 300 页，请检查输入";out.style.color="#b91c1c";if(totalEl)totalEl.textContent="合计 —";return;}
+    const earn=pageEarnOf(rule,total);
+    if(totalEl){out.textContent=txts.join(" ｜ ");totalEl.textContent="合计 "+total+" 页 · 本次 +¥"+earn.toFixed(2);}
+    else out.textContent=txts[0].replace(" · "," · 共 ")+" · 本次 +¥"+earn.toFixed(2);
+    out.style.color="#166534"; if(totalEl)totalEl.style.color="#166534";
   });
 }
 function readPageInputs(prefix){
-  const a=document.getElementById(prefix+"-page-from"),b=document.getElementById(prefix+"-page-to");
-  if(!a||!b)return null;                     /* 未命中规则：完全按原来的分钟逻辑 */
-  const from=Math.floor(Number(a.value)),to=Math.floor(Number(b.value)),n=pageCountOf(from,to);
-  if(!n){toast("请填写有效的开始/结束页数（结束页 ≥ 开始页）");return false;}
-  if(n>300){toast("单次页数不能超过 300 页");return false;}
+  const froms=[].slice.call(document.querySelectorAll('[id^="'+prefix+'-page-from"]'));
+  if(!froms.length)return null;                     /* 未命中规则：完全按原来的分钟逻辑 */
+  const ranges=[];
+  for(let i=0;i<froms.length;i++){
+    const b=document.getElementById(froms[i].id.replace("-page-from","-page-to"));
+    const from=Math.floor(Number(froms[i].value)),to=Math.floor(Number(b&&b.value));
+    if(!pageCountOf(from,to)){toast("请填写有效的开始/结束页数（结束页 ≥ 开始页）");return false;}
+    ranges.push({from:from,to:to});
+  }
+  if(ranges.length>1){
+    const sorted=ranges.slice().sort(function(x,y){return x.from-y.from;});
+    let maxEnd=sorted[0].to;
+    for(let i=1;i<sorted.length;i++){
+      if(sorted[i].from<=maxEnd){toast("多段页数不能重叠，请检查区间");return false;}
+      maxEnd=Math.max(maxEnd,sorted[i].to);
+    }
+  }
+  const pages=ranges.reduce(function(a,r){return a+pageCountOf(r.from,r.to);},0);
+  if(pages>300){toast("合计页数不能超过 300 页");return false;}
   const ridEl=document.getElementById(prefix+"-rule-id");
   const rule=ridEl?pageRules().find(function(x){return x.id===ridEl.value;}):null;
   if(!rule){toast("计页规则已失效，请到「我的」重新设置");return false;}
-  return {pageMode:true,pageFrom:from,pageTo:to,pages:n,pageEarn:pageEarnOf(rule,n),ruleId:rule.id||"",ruleLabel:pageRuleLabel(rule)};
+  return {pageMode:true,pageFrom:ranges[0].from,pageTo:ranges[ranges.length-1].to,pageRanges:ranges,pages:pages,pageEarn:pageEarnOf(rule,pages),ruleId:rule.id||"",ruleLabel:pageRuleLabel(rule)};
 }
 
 const DASH_KEY="gaokao_dashboard_mode";
@@ -906,7 +964,8 @@ function pushCheckinNotify(cur){
   if(cur&&cur.sub){
     lines.push("✅ 本次打卡："+(cur.subject?("【"+cur.subject+"】"):"")+cur.sub);
     if(cur.minutes)lines.push("   学习 "+cur.minutes+" 分钟");
-    if(cur.pageMode)lines.push("   📖 "+(cur.ruleLabel||"按页数计奖励")+"：P"+cur.pageFrom+"→P"+cur.pageTo+"，共 "+cur.pages+" 页，+¥"+(Number(cur.pageEarn)||0).toFixed(2));
+    if(cur.pageMode)lines.push("   📖 "+(cur.ruleLabel||"按页数计奖励")+"："+pageRangeText(cur)+"，共 "+cur.pages+" 页，+¥"+(Number(cur.pageEarn)||0).toFixed(2));
+    if(cur.note)lines.push("   📝 "+cur.note);
     if(cur.wrongCount>0)lines.push("   错题 "+cur.wrongCount+" 道"+(cur.wrongType?("（"+cur.wrongType+"）"):""));
     lines.push("———————————");
   }else{
@@ -1018,7 +1077,7 @@ function migrate(s){
   s.version=2;
   s.goals=(s.goals||[]).map(g=>{
     g.subgoals=(g.subgoals||[]).map(x=>({date:normDate(x.date)||todayStr(),subject:x.subject||"",sub:x.sub||"",material:x.material||"",mins:parseDur(x.mins!=null?x.mins:(x.hours||0))}));
-    g.records=(g.records||[]).map(r=>{const o={id:r.id||uid(),date:normDate(r.date)||todayStr(),amount:Number(r.amount)||0,minutes:Number(r.minutes)||0,sub:r.sub||"",note:r.note||"",wrongType:r.wrongType||"",wrongCount:Number(r.wrongCount)||0,isBackfill:!!r.isBackfill,createdAt:r.createdAt||Date.now()};if(r.pageMode){o.pageMode=true;o.pageFrom=Number(r.pageFrom)||0;o.pageTo=Number(r.pageTo)||0;o.pages=Number(r.pages)||0;o.pageEarn=Number(r.pageEarn)||0;o.ruleId=r.ruleId||"";o.ruleLabel=r.ruleLabel||"";}return o;});
+    g.records=(g.records||[]).map(r=>{const o={id:r.id||uid(),date:normDate(r.date)||todayStr(),amount:Number(r.amount)||0,minutes:Number(r.minutes)||0,sub:r.sub||"",note:r.note||"",wrongType:r.wrongType||"",wrongCount:Number(r.wrongCount)||0,isBackfill:!!r.isBackfill,createdAt:r.createdAt||Date.now()};if(r.pageMode){o.pageMode=true;o.pageFrom=Number(r.pageFrom)||0;o.pageTo=Number(r.pageTo)||0;o.pages=Number(r.pages)||0;o.pageEarn=Number(r.pageEarn)||0;o.ruleId=r.ruleId||"";o.ruleLabel=r.ruleLabel||"";const prs=pageRangesOf(r);if(prs.length)o.pageRanges=prs;}return o;});
     g.obstacle=g.obstacle||"";g.countermeasure=g.countermeasure||"";
     g.color=g.color||"#7c5cff";g.demo=!!g.demo;
     return g;
@@ -1420,7 +1479,7 @@ function goalCard(g,pin){
     const mins=r?r.minutes:(s.mins||0);
     if(mins)parts.push(mins+' 分');
     parts.push(...wrongParts(r));
-    if(r&&r.pageMode)parts.push(`P${r.pageFrom}→P${r.pageTo} · ${r.pages}页 · +¥${(Number(r.pageEarn)||0).toFixed(2)}`);
+    if(r&&r.pageMode)parts.push(`${pageRangeText(r)} · ${r.pages}页 · +¥${(Number(r.pageEarn)||0).toFixed(2)}`);
     return parts.length?`<div class="target-meta">${parts.join(' · ')}</div>`:'';
   };
   let targetRows="";
@@ -2556,7 +2615,7 @@ function startAutoRefresh(){setInterval(autoRefreshTick,30000);}
 
 /* ===================== 事件 ===================== */
 document.addEventListener("input",e=>{
-  if(e.target.id&&/^(qc|ci|at|p40)-page-(from|to)$/.test(e.target.id))refreshPagePreview();
+  if(e.target.id&&/^(qc|ci|at|p40)-page-(from|to)(-\d+)?$/.test(e.target.id))refreshPagePreview();
   if(e.target.id==="manage-search"){
     const pos=e.target.selectionStart;
     manageSearch=e.target.value;
@@ -2590,6 +2649,8 @@ document.addEventListener("click",e=>{
   if(act==="p40-today"){plan40Date=todayStr();render();return;}
   if(act==="p40-info"){toast("该科这一天已打卡，可在「今日」页查看详情");return;}
   if(act==="p40-norule"){toast("该科还没有页数规则，请到「我的 → 页数规则」添加");return;}
+  if(act==="p40-page-add"){addP40PageRow();return;}
+  if(act==="p40-page-del"){delP40PageRow(Number(el.dataset.idx));return;}
   if(act==="p40-save"){savePlan40Checkin(el.dataset.gid,"record");return;}
   if(act==="p40-save-only"){savePlan40Checkin(el.dataset.gid,"saveonly");return;}
   if(act==="switch-exec"){switchExecutor(Number(el.dataset.i));return;}
@@ -3117,10 +3178,10 @@ function buildZipStore(files){
   return final;
 }
 function exportRecordsXlsx(){
-  const rows=[[ "执行人","日期","星期","学科","任务名称","时长(分钟)","错题类型","错题数量","备注","是否补卡","打卡时间","开始页","结束页","页数","本次赚到(元)","计钱方式" ]];
+  const rows=[[ "执行人","日期","星期","学科","任务名称","时长(分钟)","错题类型","错题数量","备注","是否补卡","打卡时间","开始页","结束页","页数","本次赚到(元)","计钱方式","页数区间" ]];
   S.goals.forEach(g=>{
     (g.records||[]).forEach(r=>{
-      rows.push([executorName,r.date,"星期"+"日一二三四五六"[new Date(r.date).getDay()],g.name,r.sub||"",r.minutes||0,r.wrongType||"",r.wrongCount||0,r.note||"",r.isBackfill?"补卡":"正常",r.createdAt?new Date(r.createdAt).toLocaleString("zh-CN"):"",r.pageMode?r.pageFrom:"",r.pageMode?r.pageTo:"",r.pageMode?r.pages:"",recEarn(r).toFixed(2),r.pageMode?(r.ruleLabel||"按页数"):"按分钟"]);
+      rows.push([executorName,r.date,"星期"+"日一二三四五六"[new Date(r.date).getDay()],g.name,r.sub||"",r.minutes||0,r.wrongType||"",r.wrongCount||0,r.note||"",r.isBackfill?"补卡":"正常",r.createdAt?new Date(r.createdAt).toLocaleString("zh-CN"):"",r.pageMode?r.pageFrom:"",r.pageMode?r.pageTo:"",r.pageMode?r.pages:"",recEarn(r).toFixed(2),r.pageMode?(r.ruleLabel||"按页数"):"按分钟",r.pageMode?pageRangeText(r):""]);
     });
   });
   rows.slice(1).sort((a,b)=>(a[1]||"").localeCompare(b[1]||""));
@@ -3303,7 +3364,7 @@ function renderPlan40(){
     const money=rec?(Number(rec.pageEarn)||0):0;
     const g=plan40Goal(s);
     const act=rule?(rec?'data-act="p40-info"':`data-act="p40-open" data-gid="${g?g.id:""}" data-date="${t}"`):'data-act="p40-norule"';
-    const pr=(rec&&rec.pageFrom!=null&&rec.pageTo!=null)?`P${rec.pageFrom}→P${rec.pageTo}`:"";
+    const pr=rec?pageRangeText(rec):"";
     return `<div class="p40-row${rec?" done":""}${rule?"":" norule"}" ${act} title="${esc(s)}${book?" · "+esc(book):""}">
       <div class="p40-box">${rec?"✓":""}</div>
       <div class="p40-main">
@@ -3327,7 +3388,7 @@ function renderPlan40(){
       const sqs=PLAN40.subjects.map(x=>{
         const rc=plan40RecAt(idx,d,x),c=PLAN40.colors[x];
         const has=!!(rc&&rc.pageFrom!=null&&rc.pageTo!=null);
-        const rng=has?`${rc.pageFrom}-${rc.pageTo}`:"—";
+        const rng=has?pageRangesCompact(rc):"—";
         const tip=rc?`${x} ${has?rng+" 页":"已打卡"}`:`${x} 未打卡`;
         return `<span class="p40-chip" style="color:${rc?c:"#b9c4d4"}" title="${esc(tip)}"><i style="border-color:${c};background:${rc?c:"#fff"}"></i>${esc(x.slice(0,1))} ${rng}</span>`;
       }).join("");
@@ -3529,7 +3590,7 @@ function openDayPicker(dateStr){
     const money=rec?(Number(rec.pageEarn)||0):0;
     const g=plan40Goal(s);
     const act=rule?(rec?'data-act="p40-info"':`data-act="p40-open" data-gid="${g?g.id:""}" data-date="${d}"`):'data-act="p40-norule"';
-    const rng=(rec&&rec.pageFrom!=null&&rec.pageTo!=null)?`P${rec.pageFrom}→P${rec.pageTo} · 已打卡`:"已打卡";
+    const rng=rec?(pageRangeText(rec)+" · 已打卡"):"已打卡";
     return `<div class="dp-row${rec?" done":""}" ${act}>
       <span class="dp-dot" style="background:${color}"></span>
       <div class="dp-main">
@@ -3562,9 +3623,9 @@ function openPlanCheckin(gid,dateStr){
   const html=`<h3 style="display:flex;align-items:center;gap:8px;margin:0 0 4px"><svg class="ico" viewBox="0 0 24 24" style="flex:0 0 22px"><path d="M5 13l4 4L19 7"/></svg><input id="p40-title" value="${esc(defTitle)}" style="flex:1;border:1.5px solid var(--primary);border-radius:10px;background:#fff;padding:8px 10px;font-size:16px;font-weight:700;color:var(--text);font-family:inherit;box-shadow:inset 0 1px 3px rgba(0,0,0,.08)"></h3>
     <div class="hint" style="margin:2px 0 6px">${d} 星期${wd} · ${esc(g.name)} · 每天 ${per} 页 ${yuan} 元（按比例）${d!==todayStr()?" · 补勾计入 40 天累计":""}</div>
     <input type="hidden" id="p40-date-val" value="${d}">
-    ${pageBlockHtml(rule,g.name,"","p40")}
-    <div class="field-row"><div style="flex:0 0 132px"><label style="font-size:11.5px;font-weight:600;color:var(--muted)">分钟（选填，仅记时长）</label><input id="p40-minutes" type="number" min="0" value="" placeholder="—" style="padding:6px 8px;font-size:13px"></div></div>
-    <div class="field-row"><div style="flex:1"><label>错题类型（选填）</label><input id="p40-wrongtype" value="短思维链错题"></div><div style="flex:1"><label>错题题数（选填）</label><input id="p40-wrongcount" type="number" min="0" value=""></div></div>
+    ${pageBlockHtml(rule,g.name,"","p40",true)}
+    <div class="field-row" style="margin-top:8px"><div style="flex:1"><label style="font-weight:700">备注（必填）</label><input id="p40-note" value="" maxlength="120" placeholder="跳跳一轮050" style="padding:7px 9px"></div></div>
+    <div class="hint" style="margin-top:3px;font-size:11px;color:var(--muted)">灰色提示为默认值「跳跳一轮050」，请填写备注；会显示在打卡记录与导出表中。</div>
     <div class="modal-actions"><button class="btn ghost" data-act="close">取消</button><button class="btn ghost" data-act="p40-save-only" data-gid="${gid}">仅保存（不打卡）</button><button class="btn primary" data-act="p40-save" data-gid="${gid}">打卡并推送</button></div>`;
   openModal(html);
   setTimeout(()=>{const b=document.getElementById("p40-page-to");if(b)b.focus();},80);
@@ -3574,14 +3635,14 @@ function savePlan40Checkin(gid,mode){
   const date=plan40Clamp(((document.getElementById("p40-date-val")||{}).value)||plan40Date);
   const title=(((document.getElementById("p40-title")||{}).value)||"").trim();
   if(!title){toast("请填写任务名称");return;}
-  const minutes=Math.max(0,Number(((document.getElementById("p40-minutes")||{}).value)||0)||0);
-  const wrongType=(((document.getElementById("p40-wrongtype")||{}).value)||"").trim();
-  const wrongCount=Math.max(0,Number(((document.getElementById("p40-wrongcount")||{}).value)||0)||0);
+  const note=(((document.getElementById("p40-note")||{}).value)||"").trim();
+  if(!note){toast("备注为必填项，请填写（默认可填「跳跳一轮050」）");const ni=document.getElementById("p40-note");if(ni)ni.focus();return;}
+  const minutes=0,wrongType="",wrongCount=0;
   if(mode==="saveonly"){
     const sg=(g.subgoals||[]).find(s=>s.date===date&&s.subject===g.name&&s.sub===title);
-    if(sg){sg.mins=minutes;}
+    if(sg){sg.mins=minutes;sg.note=note;}
     else if(!(g.subgoals||[]).some(s=>s.date===date&&s.subject===g.name&&s.sub===title)){
-      g.subgoals.push({date,subject:g.name,material:"",mins:minutes,sub:title,manual:true});
+      g.subgoals.push({date,subject:g.name,material:"",mins:minutes,sub:title,manual:true,note:note});
     }
     save();closeModal();render();toast("已仅保存（未打卡、未计钱）");
     return;
@@ -3590,7 +3651,7 @@ function savePlan40Checkin(gid,mode){
   if(pg===false)return;
   if(plan40RecAt(plan40Index(),date,g.name)){toast("该科这一天已有打卡记录，未重复提交");return;}
   const wasDone=completion(g)>=100;
-  const rec={id:uid(),date,amount:1,minutes,sub:title,wrongType,wrongCount,note:"",isBackfill:date!==todayStr(),createdAt:Date.now()};
+  const rec={id:uid(),date,amount:1,minutes,sub:title,wrongType,wrongCount,note,isBackfill:date!==todayStr(),createdAt:Date.now()};
   Object.assign(rec,pg);
   g.records.push(rec);
   save();
@@ -3598,7 +3659,7 @@ function savePlan40Checkin(gid,mode){
   closeModal();render();
   onGoalDone(minutes,rec.pageEarn);
   if(!wasDone&&completion(g)>=100)toast("目标达成！");
-  toast(`已打卡 · ${g.name} P${rec.pageFrom}→P${rec.pageTo} · +¥${(Number(rec.pageEarn)||0).toFixed(2)}${rec.isBackfill?"（补勾，已计入 40 天累计）":""}`);
+  toast(`已打卡 · ${g.name} ${pageRangeText(rec)} · +¥${(Number(rec.pageEarn)||0).toFixed(2)}${rec.isBackfill?"（补勾，已计入 40 天累计）":""}`);
 }
 
 /* ===================== 启动 ===================== */
@@ -3622,7 +3683,7 @@ setInterval(dayRollCheck,60000);
 
 /* BUILD-VER 自检：若加载的是旧缓存 HTML（例如没有「自动生成任务」的 R58 版），
    给一条可点击的刷新提示，让用户一键拿到最新版；不自动跳转，避免打断打卡。 */
-const BUILD_VER="20261109a";
+const BUILD_VER="20261204a";
 function showBuildBanner(ver){
   if(document.getElementById("buildBanner"))return;
   const d=document.createElement("div");
